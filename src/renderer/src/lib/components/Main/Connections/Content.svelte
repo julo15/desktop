@@ -5,6 +5,7 @@
   import WarningCircleIcon from 'iconoir/icons/warning-circle.svg?raw'
   import type { WebviewTag, DidFailLoadEvent, ConsoleMessageEvent, IpcMessageEvent, PageTitleUpdatedEvent } from 'electron'
   import { handleGuestRequest } from '../../../guest-requests'
+  import { resolveWebUIUrl } from '../../../../../../shared/webuiUrl'
   import { onMount } from 'svelte'
   import { fade, fly } from 'svelte/transition'
   import { config, serverInfo, appState } from '../../../stores'
@@ -57,6 +58,10 @@
   let webviewError = $state<{ code: number; description: string; url: string } | null>(null)
   let contentPreloadPath = $state('')
   let webview: WebviewTag | undefined
+  let webviewReady = false
+  // A deep-linked URL waiting for the webview's first page. Electron reads a webview's `src`
+  // only when it's inserted, so it's loaded from `dom-ready` instead.
+  let queuedUrl: string | null = null
   const activeWebviewError = $derived(serverUrl ? webviewError : null)
   const isLoading = $derived(connecting || (!!serverUrl && !activeWebviewError && webviewLoading))
   let startupLine = $state('')
@@ -77,6 +82,27 @@
   }
   const openActiveInBrowser = (): void => window.electronAPI.openInBrowser(serverUrl)
 
+  // The webview unmounts without a server; don't replay an old deep link when it returns.
+  $effect(() => {
+    if (!serverUrl) queuedUrl = null
+  })
+
+  const load = (wv: WebviewTag, url: string): void => {
+    webviewError = null
+    wv.loadURL(url).catch(() => {
+      /* did-fail-load shows the error overlay. */
+    })
+  }
+
+  /** Shows a web UI path such as `/c/<id>`. Returns false if there's no server to show it on. */
+  export const navigate = (path: string): boolean => {
+    const url = serverUrl ? resolveWebUIUrl(serverUrl, path) : null
+    if (!url) return false
+    if (webview && webviewReady) load(webview, url)
+    else queuedUrl = url
+    return true
+  }
+
   onMount(() => {
     let disposed = false
     window.electronAPI.getContentPreloadPath().then((path: string) => {
@@ -89,6 +115,7 @@
 
   function attachWebview(wv: WebviewTag): { destroy: () => void } {
     webview = wv
+    webviewReady = false
     webviewBackground = null
     webviewTitle = ''
     canRefresh = false
@@ -116,8 +143,14 @@
       webviewLoading = true
     })
     listen('dom-ready', () => {
+      webviewReady = true
       canRefresh = true
       webviewTitle = wv.getTitle()
+      if (queuedUrl) {
+        const url = queuedUrl
+        queuedUrl = null
+        load(wv, url)
+      }
     })
     listen('page-title-updated', (event: PageTitleUpdatedEvent) => {
       webviewTitle = event.title
@@ -206,6 +239,7 @@
         unsubscribe()
         for (const [name, callback] of listeners) wv.removeEventListener(name, callback)
         webview = undefined
+        webviewReady = false
         webviewTitle = ''
         canRefresh = false
       }

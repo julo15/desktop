@@ -12,6 +12,13 @@
   const notifiedUpdates = new Set<string>()
   let updateToastId: string | undefined
 
+  // A deep link shows a chat, which Settings would cover.
+  $effect(() =>
+    window.electronAPI.onData((event) => {
+      if (event.type === 'deeplink:pending') settingsOpen = false
+    })
+  )
+
   $effect(() => {
     const { status, version } = $desktopUpdate
     const message = status === 'downloaded'

@@ -122,6 +122,9 @@ const api = {
 
   openLocalWebUI: () => ipcRenderer.invoke('server:open'),
 
+  // Deep links: returns the pending web UI path (e.g. `/c/<id>`) once, then null.
+  consumeDeepLink: (): Promise<string | null> => ipcRenderer.invoke('deeplink:consume'),
+
   // Updater
   getUpdateState: () => ipcRenderer.invoke('updater:state'),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),

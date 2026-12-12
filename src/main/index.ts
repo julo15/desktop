@@ -67,6 +67,8 @@ import { setupOllama, startOllama, stopOllama, shutdownOllama, ollamaService, ge
 
 import { attachTerminal } from './process/terminalChannel'
 
+import { DEEP_LINK_SCHEME, createDeepLinkController, findDeepLinkArg } from './deepLink'
+
 import { initUpdater, checkForUpdates, downloadUpdate, installUpdate, getUpdateState, setAutomaticUpdates } from './updater'
 
 import log from 'electron-log'
@@ -167,7 +169,7 @@ function tryRegisterShortcut(
 }
 
 const showMainWindow = (): void => {
-  if (!mainWindow) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
     createMainWindow()
     return
   }
@@ -501,13 +503,35 @@ const sendToRenderer = (type: string, data?: any) => {
   }
 }
 
+// ─── Deep Links ─────────────────────────────────────────
+
+const deepLinks = createDeepLinkController({
+  showWindow: () => showMainWindow(),
+  notifyPending: () => sendToRenderer('deeplink:pending'),
+  isQuitting: () => isQuiting,
+  log
+})
+
+// macOS delivers links (including the one that launched the app) through `open-url`,
+// which can fire before `ready`, so listen at module load.
+app.on('open-url', (event, url) => {
+  event.preventDefault()
+  deepLinks.handle(url)
+})
+
 // ─── App Lifecycle ──────────────────────────────────────
 
 const gotTheLock = app.requestSingleInstanceLock()
 if (!gotTheLock) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
+    // Windows and Linux pass the link on the second instance's command line.
+    const link = findDeepLinkArg(argv)
+    if (link) {
+      deepLinks.handle(link)
+      return
+    }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.show()
@@ -529,6 +553,14 @@ if (!gotTheLock) {
     log.info('Config:', CONFIG)
 
     app.name = 'Open WebUI'
+
+    // electron-builder `protocols` declares the scheme in the macOS Info.plist and the Linux
+    // .desktop file. The Windows NSIS installer doesn't, so on Windows this call registers it
+    // (per user, on first launch). In dev, register Electron with this app's entry point.
+    const registered = process.defaultApp
+      ? app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME, process.execPath, [path.resolve(process.argv[1])])
+      : app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME)
+    if (!registered) log.warn(`Could not register the ${DEEP_LINK_SCHEME}:// protocol handler`)
     if (process.platform === 'darwin' && app.dock) {
       app.dock.setIcon(icon)
     }
@@ -851,6 +883,7 @@ if (!gotTheLock) {
     })
 
     ipcMain.handle('server:open', () => openLocalWebUI())
+    ipcMain.handle('deeplink:consume', () => deepLinks.consume())
 
     // Updater
     ipcMain.handle('updater:state', () => getUpdateState())
@@ -1059,6 +1092,9 @@ if (!gotTheLock) {
     registerShortcuts(CONFIG.globalShortcut)
 
     createMainWindow(!CONFIG.startMinimized)
+
+    // Windows and Linux pass a cold-start link on the command line; macOS queues it from `open-url`.
+    deepLinks.startupComplete(process.argv)
     // Show startup logs immediately while the service prepares and becomes ready.
     if (CONFIG?.ollama?.enabled) {
       startOllama((status) => sendToRenderer('status:ollama-setup', status))

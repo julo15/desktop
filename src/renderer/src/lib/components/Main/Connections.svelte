@@ -21,6 +21,30 @@
   let toastVisible = $state(false)
   let toastTimeout: ReturnType<typeof setTimeout> | undefined
   const serverStatus = $derived($serverInfo?.status)
+  // A deep-linked web UI path (e.g. `/c/<id>`) waiting for the server and webview.
+  let pendingPath = $state<string | null>(null)
+  // Deep links wait until the install state and config are known.
+  let initialized = false
+
+  const takeDeepLink = async (): Promise<void> => {
+    if (!initialized) return
+    const path = await window.electronAPI.consumeDeepLink()
+    if (!path) return
+    pendingPath = path
+    // An in-flight start delivers serverUrl (or clears the link if it fails).
+    if (serverUrl || connecting) return
+    // Start the server only as the app would on launch: installed, not installing, not disabled.
+    if (localInstalled && installPhase !== 'working' && $config?.localServer?.enabled !== false) {
+      void openWebUI()
+    } else {
+      console.warn('Deep link dropped: the local server is not running')
+      pendingPath = null
+    }
+  }
+
+  $effect(() => {
+    if (pendingPath && serverUrl && content?.navigate(pendingPath)) pendingPath = null
+  })
 
   let llamaCppStatus = $state<string | null>(null)
   let llamaCppInfo = $state<{
@@ -57,6 +81,8 @@
       return false
     } finally {
       connecting = false
+      // A deep link can't outlive a failed start and fire on some later one.
+      if (!serverUrl) pendingPath = null
     }
   }
 
@@ -110,6 +136,7 @@
 
   onMount(() => {
     const unsubscribe = window.electronAPI.onData((event) => {
+      if (event.type === 'deeplink:pending') void takeDeepLink()
       if (['server:open', 'server:ready'].includes(event.type) && event.data?.url)
         serverUrl = event.data.url
       if (event.type === 'server:info' && ['stopped', 'failed'].includes(event.data?.status))
@@ -136,6 +163,9 @@
       localInstalled = version !== null
       config.set(cfg)
       if (localInstalled && $config?.localServer?.enabled !== false) void openWebUI()
+      // Pull a link that arrived before this window loaded (cold start).
+      initialized = true
+      void takeDeepLink()
     })
     window.electronAPI.getOllamaInfo().then((info) => { if (!disposed) ollamaInfo = info })
     window.electronAPI.getLlamaCppInfo().then((info) => {
